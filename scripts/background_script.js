@@ -297,87 +297,45 @@ TLD_background.messageContentScript = function(tabID) {
  * @method determineCardURL
  * @memberof TLD_background
  * @param {object} entry - An object containing a tweet
+ * @param {string} cardUrl - The URL stored on the card
  * @param {object} [tweet_entries] - An optional object containing tweets
- * @returns {object} - Returns an object that is a property of the "entry"
- * argument which contains the original URL that should be used when
- * uncloaking the Twitter Card
+ * @returns {string|null} - The matching expanded URL, if available
  */
-TLD_background.determineCardURL = function(entry, tweet_entries) {
-  let urls;
-  if (entry?.message?.message_data?.entities?.urls) {
-    urls = entry.message.message_data.entities.urls;
-  } else if (entry?.entities?.urls) {
-    urls = entry.entities.urls;
-  } else if (entry?.entities?.user_mentions) {
-  /**
-   * This code block is ran in rare cases of retweets on the "Home" page
-   * or tweets that are actually embedded or promoted or contain a video
-   */
-    if (entry?.retweeted_status_id_str) {    // if the tweet is a retweet
-      let retweetedTweetId = entry?.retweeted_status_id_str;
-      urls = tweet_entries[retweetedTweetId]?.entities?.urls;
-      if (!urls) {    // if the retweeted tweet doesn't contain any URLs...
-        return null;
-      }
-    } else {    // if the tweet is embedded or promoted or contains a video card
-      return null;
-    }
-  } else if (entry?.item?.itemContent?.tweet?.legacy?.entities?.urls) {
-    urls = entry.item.itemContent.tweet.legacy.entities.urls;
-    if (urls.length === 0 &&
-      entry.item.itemContent.tweet.legacy?.retweeted_status?.legacy?.entities?.urls) {
-      urls = entry.item.itemContent.tweet.legacy.retweeted_status.legacy.entities.urls;
-    }
-  } else if (entry?.content?.itemContent?.tweet?.legacy?.entities?.urls) {
-    urls = entry.content.itemContent.tweet.legacy.entities.urls;
-  } else {  // tweets, retweets, quoted tweets and threads from profile pages
-    /**
-     * Select the URLs from tweets from profile pages
-     */
-    if (entry?.content?.itemContent?.tweet_results?.result?.legacy?.entities?.urls) {
-      urls = entry.content.itemContent.tweet_results.result.legacy.entities.urls;
-    }
-
-    /**
-     * Select the URLs from retweets from profile pages
-     */
-    if ((urls === undefined || urls.length === 0) &&
-      entry?.content?.itemContent?.tweet_results?.result?.legacy?.retweeted_status_result?.result?.legacy?.entities?.urls) {
-      urls = entry.content.itemContent.tweet_results.result.legacy.retweeted_status_result.result.legacy.entities.urls;
-    }
-
-    /**
-     * Select the URLs from quoted tweets from profile pages
-     */
-    if ((urls === undefined || urls.length === 0) &&
-      entry?.content?.itemContent?.tweet_results?.result?.quoted_status_result?.result?.legacy?.entities?.urls) {
-      urls = entry.content.itemContent.tweet_results.result.quoted_status_result.result.legacy.entities.urls;
-    }
-
-    /**
-     * Select the URLs from tweets inside threads from profile pages
-     */
-    if (entry?.item?.itemContent?.tweet_results?.result?.legacy?.entities?.urls) {
-      urls = entry.item.itemContent.tweet_results.result.legacy.entities.urls;
-    }
-
-    /**
-     * Select the URLs from tweets from the "Communities" page
-     */
-    if (entry?.content?.itemContent?.tweet_results?.result?.tweet?.legacy?.entities?.urls) {
-      urls = entry.content.itemContent.tweet_results.result.tweet.legacy.entities.urls;
-    }
-  }
-
-  //console.log(urls);    // for debugging
-  if (urls === undefined || urls.length === 0) { // if no URLs were found...
-    //console.error("No URLs found");    // for debugging
+TLD_background.determineCardURL = function(entry, cardUrl, tweet_entries) {
+  if (typeof cardUrl !== "string" || !/^https?:\/\/t\.co\/[^/?#]/i.test(cardUrl)) {
     return null;
-  } else {
-    let lastURL = urls[urls.length - 1];
-    //console.log(lastURL);    // for debugging
-    return lastURL;
   }
+  let item = entry?.content?.itemContent || entry?.item?.itemContent;
+  let result = item?.tweet_results?.result;
+  let entities = [entry?.message?.message_data?.entities];
+  let tweets = [entry, tweet_entries?.[entry?.retweeted_status_id_str],
+    item?.tweet, item?.tweet?.legacy?.retweeted_status, result,
+    result?.legacy?.retweeted_status_result?.result, result?.quoted_status_result?.result, result?.tweet];
+  for (let tweet of tweets) {
+    entities.push(tweet?.entities, tweet?.legacy?.entities,
+      tweet?.note_tweet?.note_tweet_results?.result?.entity_set);
+  }
+
+  // A quoted tweet or a tweet with several links can have a different last URL.
+  for (let entity of entities) {
+    if (!Array.isArray(entity?.urls)) {
+      continue;
+    }
+    for (let match of entity.urls) {
+      if (match?.url !== cardUrl || typeof match.expanded_url !== "string") {
+        continue;
+      }
+      try {
+        let url = new URL(match.expanded_url);
+        if ((url.protocol === "https:" || url.protocol === "http:") && url.hostname !== "t.co") {
+          return match.expanded_url;
+        }
+      } catch (error) {
+        continue;    // a long post may also include the URL in its note
+      }
+    }
+  }
+  return null;
 };
 
 
@@ -394,57 +352,33 @@ TLD_background.uncloakTwitterCard = function(entry, card, tabId, tweet_entries) 
 
   let binding_values = card.binding_values || card?.legacy?.binding_values;
 
-  /**
-   * Determine if the tweet contains a poll, and if it does,
-   * don't uncloak the Card, wich is in fact the poll itself.
-   */
-  if (Object.prototype.toString.call(
-    binding_values) === "[object Array]") {
+  let targets = [[card, "url"], [card.legacy, "url"]];
+  if (Array.isArray(binding_values)) {
+    if (binding_values.some(binding => binding?.key === "choice1_count")) {
+      return;    // don't uncloak polls
+    }
     for (let binding of binding_values) {
-      if (binding.key === "choice1_count") {
-        //console.log("This tweet contains a poll");    // for debugging
-        return;
+      if (binding?.key === "card_url") {
+        targets.push([binding.value, "string_value"]);
       }
     }
-  } else if (Object.prototype.toString.call(
-    binding_values) === "[object Object]") {
+  } else {
     if (binding_values?.choice1_count) {
-      //console.log("This tweet contains a poll");    // for debugging
       return;
     }
+    targets.push([binding_values?.card_url, "string_value"]);
   }
 
-  /**
-   * Determine the Twitter Card's original URL
-   */
-  let lastURL = TLD_background.determineCardURL(entry, tweet_entries);
-  if (!lastURL) {
-    return;
-  }
-
-  /**
-   * Restore the original URL of the Twitter Card
-   */
-  if (Object.prototype.toString.call(
-    binding_values) === "[object Array]") {
-    for (let binding of binding_values) {
-      if (binding.key === "card_url") {
-        binding.value.string_value = lastURL.expanded_url;
-      }
+  let changed = false;
+  for (let [target, key] of targets) {
+    let expandedUrl = TLD_background.determineCardURL(entry, target?.[key], tweet_entries);
+    if (expandedUrl) {
+      target[key] = expandedUrl;
+      changed = true;
     }
-  } else if (Object.prototype.toString.call(
-    binding_values) === "[object Object]") {
-    binding_values.card_url.string_value = lastURL.expanded_url;
   }
-
-  /**
-   * Restore the other original URL of the Twitter Card
-   * (does not seem to be used/necessary any more)
-   */
-  if (card.url) {
-    card.url = lastURL.expanded_url;
-  } else if (card?.legacy?.url) {
-    card.legacy.url = lastURL.expanded_url;
+  if (!changed) {
+    return;
   }
 
   /**
@@ -513,8 +447,8 @@ TLD_background.cleanVariousTweets = function(jsonResponse, requestDetails) {
     /**
      * Uncloak the Twitter Cards from regular tweets
      */
-    let tweetCard = entry?.content?.itemContent?.tweet_results?.result?.card ||
-    entry?.item?.itemContent?.tweet_results?.result?.card;    // Cards from additional replies to tweets after clicking "Show replies"
+    let item = entry?.content?.itemContent || entry?.item?.itemContent;
+    let tweetCard = item?.tweet_results?.result?.card || item?.tweet?.card;
     if (tweetCard) {
       TLD_background.uncloakTwitterCard(entry, tweetCard, requestDetails.tabId);
     }
@@ -522,7 +456,8 @@ TLD_background.cleanVariousTweets = function(jsonResponse, requestDetails) {
     /**
      * Uncloak the Twitter Cards from retweets
      */
-    let retweetCard = entry?.content?.itemContent?.tweet_results?.result?.legacy?.retweeted_status_result?.result?.card;
+    let retweetCard = item?.tweet_results?.result?.legacy?.retweeted_status_result?.result?.card ||
+      item?.tweet?.legacy?.retweeted_status?.card;
     if (retweetCard) {
       TLD_background.uncloakTwitterCard(entry, retweetCard, requestDetails.tabId);
     }
@@ -547,7 +482,8 @@ TLD_background.cleanVariousTweets = function(jsonResponse, requestDetails) {
         /**
          * Uncloak the Twitter Cards from regular tweets
          */
-        let threadCard = threadEntry?.item?.itemContent?.tweet_results?.result?.card;
+        let threadItem = threadEntry?.item?.itemContent;
+        let threadCard = threadItem?.tweet_results?.result?.card || threadItem?.tweet?.card;
         if (threadCard) {
           TLD_background.uncloakTwitterCard(threadEntry, threadCard, requestDetails.tabId);
         }
