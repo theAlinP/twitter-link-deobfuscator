@@ -57,7 +57,7 @@ TLD_background.pathRegex = new RegExp(TLD_background.config.pathRegexPatterns.jo
  */
 TLD_background.updateAddonTitle = function(state) {
   //console.log(state);    // for debugging
-  state ?
+  return state ?
     browser.browserAction.setTitle({ title: browser.i18n.getMessage("enabledStateTitle")})
     :
     browser.browserAction.setTitle({ title: browser.i18n.getMessage("disabledStateTitle")});
@@ -73,7 +73,7 @@ TLD_background.updateAddonTitle = function(state) {
  */
 TLD_background.updateAddonIcon = function(state) {
   //console.log(state);    // for debugging
-  state ?
+  return state ?
     browser.browserAction.setIcon({path: {
       "32": "icons/TLD_icon_enabled-32.png",
       "48": "icons/TLD_icon_enabled-48.png",
@@ -92,6 +92,20 @@ TLD_background.updateAddonIcon = function(state) {
 };
 
 
+// Toolbar failures must not prevent reading or changing the saved setting.
+TLD_background.updateToolbar = async function(enabled) {
+  let results = await Promise.allSettled([
+    TLD_background.updateAddonTitle(enabled),
+    TLD_background.updateAddonIcon(enabled)
+  ]);
+  for (let result of results) {
+    if (result.status === "rejected") {
+      TLD_background.onMessageError(result.reason);
+    }
+  }
+};
+
+
 /**
  * A function that enables and disables the add-on
  * @async
@@ -99,11 +113,11 @@ TLD_background.updateAddonIcon = function(state) {
  * @memberof TLD_background
  */
 TLD_background.toggleStatus = async function() {
+  await TLD_background.initialize();
   let storedSettings = await browser.storage.local.get();
-  browser.storage.local.set({ enabled : !storedSettings.enabled });
+  await browser.storage.local.set({ enabled : !storedSettings.enabled });
 
-  TLD_background.updateAddonTitle(!storedSettings.enabled);
-  TLD_background.updateAddonIcon(!storedSettings.enabled);
+  await TLD_background.updateToolbar(!storedSettings.enabled);
 };
 
 
@@ -155,8 +169,14 @@ TLD_background.onMessageError = function(error) {
  * @returns {object} - Returns a webRequest.StreamFilter object - or undefined
  */
 TLD_background.interceptNetworkRequests = async function(requestDetails) {
-  //console.log(`Loading: " ${requestDetails.url}`);    // for debugging
-  let storedSettings = await browser.storage.local.get();
+  let storedSettings;
+  try {
+    await TLD_background.initialize();
+    storedSettings = await browser.storage.local.get("enabled");
+  } catch (error) {
+    TLD_background.onMessageError(error);
+    return;    // leave this response alone and retry on the next request
+  }
   var filter;
   if (storedSettings.enabled !== true) {
     return;
@@ -666,21 +686,26 @@ TLD_background.parseTweetEntries = function(instructions) {
 // Set the background color of the badge text
 browser.browserAction.setBadgeBackgroundColor(TLD_background.config.badgeBackgroundColor);
 
-// Set the initial add-on state
-browser.storage.local.set(TLD_background.config.defaultAddonState)    // initialize the storage with the default value
-  /*.then(() => {    // ...then log the stored value
-    console.log("The default value was stored.");    // for debugging
-    browser.storage.local.get()
-      .then((storedSettings) => {
-        console.log(`The initial value is: ${storedSettings.enabled}`);    // for debugging
+// Share startup work, but allow the next request or click to retry a failure.
+TLD_background.initialize = function() {
+  if (!TLD_background.initialized) {
+    TLD_background.initialized = browser.storage.local.get("enabled")
+      .then(async storedSettings => {
+        let enabled = storedSettings.enabled;
+        if (enabled === undefined) {
+          enabled = TLD_background.config.defaultAddonState.enabled;
+          await browser.storage.local.set({enabled});
+        }
+        await TLD_background.updateToolbar(enabled);
       })
-      .catch(() => {
-        console.error("Error retrieving stored settings");
+      .catch(error => {
+        TLD_background.initialized = null;
+        throw error;
       });
-  })    // for debugging
-  */.catch(() => {
-    console.error("Error storing the default value.");
-  });
+  }
+  return TLD_background.initialized;
+};
+TLD_background.initialize().catch(TLD_background.onMessageError);
 
 
 /**
@@ -689,7 +714,12 @@ browser.storage.local.set(TLD_background.config.defaultAddonState)    // initial
 /*browser.storage.onChanged.addListener((newSettings) => {    // log the new value every time it changes
   browser.tabs.query({}).then(console.log(`The value was changed to ${newSettings.enabled.newValue}`));
 });*/    // for debugging
-browser.browserAction.onClicked.addListener(TLD_background.toggleStatus);    // toggle the add-on status when the icon is clicked
+// Queue the complete read, write and toolbar update for each click.
+let pendingToggle = Promise.resolve();
+browser.browserAction.onClicked.addListener(() => {
+  pendingToggle = pendingToggle.then(TLD_background.toggleStatus).catch(TLD_background.onMessageError);
+  return pendingToggle;
+});
 
 browser.runtime.onMessage.addListener(TLD_background.handleMessage);    // listen for messages from the background script
 
