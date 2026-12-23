@@ -12,6 +12,7 @@
         "*://*.twitter.com/*",
         "*://*.x.com/*"
       ],
+      "run_at": "document_start",
       "js": [
         "scripts/content_script.js"
       ]

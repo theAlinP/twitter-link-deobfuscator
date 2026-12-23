@@ -44,6 +44,8 @@ TLD_background.config.pathRegexPatterns = [
   "/graphql/[a-zA-Z0-9-_]+/HomeTimeline$",    // if a GraphQL API call is made to request the top tweets for the "Home" page
   "/graphql/[a-zA-Z0-9-_]+/CommunitiesExploreTimeline$"    // if a GraphQL API call is made to request tweets for the "Communities" page
 ];
+// Read URL entities from these post responses without rewriting their bodies.
+TLD_background.mappingsOnlyPath = /\/(TweetResultByRestId|SearchTimeline|UserTweetsAndReplies)$/;
 TLD_background.pathRegex = new RegExp(TLD_background.config.pathRegexPatterns.join("|"), "i");
 //console.log(TLD_background);    // for debugging
 
@@ -171,12 +173,62 @@ TLD_background.interceptNetworkRequests = async function(requestDetails) {
     //console.log(requestDetails.url);    // for debugging
     let cleanUrl = requestDetails.url.replace(/\/?\?.*/, "");    // remove the last "/" and the query strings from the request URL
     //console.log(cleanUrl);    // for debugging
-    if (TLD_background.pathRegex.test(cleanUrl)) {
+    if (TLD_background.pathRegex.test(cleanUrl) ||
+        (TLD_background.mappingsOnlyPath.test(cleanUrl) && TLD_background.isPostRequest(requestDetails))) {
       //console.log(requestDetails);    // for debugging
       filter = browser.webRequest.filterResponseData(requestDetails.requestId);
     }
   });
   return filter;
+};
+
+
+// Only use URL evidence from top-level X documents that Firefox can target.
+TLD_background.isPostRequest = function(requestDetails) {
+  let url = new URL(requestDetails.url);
+  return (requestDetails.method === "GET" || requestDetails.method === "POST") &&
+    requestDetails.type === "xmlhttprequest" &&
+    requestDetails.frameId === 0 && requestDetails.documentId &&
+    (url.origin === "https://api.x.com" || url.origin === "https://x.com") &&
+    /^\/(i\/api\/)?graphql\/[a-zA-Z0-9_-]+\/\w+$/.test(url.pathname);
+};
+
+
+/**
+ * Send only URL entities to the document that requested the posts.
+ * Newer responses use url_entities, older ones use entities.urls.
+ */
+TLD_background.sendLinkMappings = async function(response, requestDetails) {
+  let pairs = [];
+  let pending = [response.data];
+  while (pending.length) {
+    let item = pending.pop();
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    // Post authors can also supply website and bio links.
+    for (let urls of [item.url_entities, item.entities?.urls, item.entity_set?.urls,
+      item.entities?.url?.urls, item.entities?.description?.urls]) {
+      if (!Array.isArray(urls)) {
+        continue;
+      }
+      for (let entity of urls) {
+        if (typeof entity?.url === "string" && /^https?:\/\/t\.co\/[a-zA-Z0-9]+$/.test(entity.url) &&
+            typeof entity.expanded_url === "string") {
+          pairs.push([entity.url, entity.expanded_url]);
+        }
+      }
+    }
+    for (let value of Object.values(item)) {
+      if (value && typeof value === "object") {
+        pending.push(value);
+      }
+    }
+  }
+  if (pairs.length) {
+    await browser.tabs.sendMessage(requestDetails.tabId, {linkMappings: pairs},
+      {documentId: requestDetails.documentId});
+  }
 };
 
 
@@ -195,6 +247,8 @@ TLD_background.modifyNetworkRequests = async function(requestDetails) {
     return;
   }
 
+  let postRequest = TLD_background.isPostRequest(requestDetails);
+  let mappingsOnly = !TLD_background.pathRegex.test(requestDetails.url.replace(/\/?\?.*/, ""));
   let decoder = new TextDecoder("utf-8");
   let encoder = new TextEncoder();
   let data = [];
@@ -215,11 +269,26 @@ TLD_background.modifyNetworkRequests = async function(requestDetails) {
     //console.log(stringResponse);    // for debugging
 
     if (!TLD_background.hasJsonStructure(stringResponse)) {
+      // A failed post request can return an HTML error page.
+      for (let chunk of data) {
+        filter.write(chunk);
+      }
+      filter.close();
       return;
     }
 
     //console.log(stringResponse);    // for debugging
     let jsonResponse = JSON.parse(stringResponse);
+    if (postRequest) {
+      TLD_background.sendLinkMappings(jsonResponse, requestDetails).catch(TLD_background.onMessageError);
+    }
+    if (mappingsOnly) {
+      for (let chunk of data) {
+        filter.write(chunk);
+      }
+      filter.close();
+      return;
+    }
     //console.log(requestDetails.url);    // for debugging
     //console.log(jsonResponse);    // for debugging
     let msg_entries = jsonResponse?.inbox_initial_state?.entries ||
