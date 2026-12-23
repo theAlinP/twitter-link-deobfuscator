@@ -35,6 +35,7 @@ TLD_background.config.pathRegexPatterns = [
   "/timeline/list.json$",    // if an API call is made to request tweets for the "Lists" page
   "/timeline/bookmark.json$",    // if an API call is made to request tweets for the "Bookmarks" page
   "/graphql/[a-zA-Z0-9_.+-]+/UserTweets$",    // if a GraphQL API call is made to request tweets from a profile page
+  "/graphql/[a-zA-Z0-9_.+-]+/TweetResultByRestId$",    // a single post on X
   "/graphql/[a-zA-Z0-9_.+-]+/TweetDetail$",    // if a GraphQL API call is made to request replies to tweets
   "/graphql/[a-zA-Z0-9_.+-]+/Bookmarks$",    // if a GraphQL API call is made to request tweets for the "Bookmarks" page
   "/graphql/[a-zA-Z0-9-_]+/ListLatestTweetsTimeline$",    // if a GraphQL API call is made to request tweets for the "Lists" page
@@ -215,6 +216,11 @@ TLD_background.modifyNetworkRequests = async function(requestDetails) {
     //console.log(stringResponse);    // for debugging
 
     if (!TLD_background.hasJsonStructure(stringResponse)) {
+      // A failed post request can return an HTML error page.
+      for (let chunk of data) {
+        filter.write(chunk);
+      }
+      filter.close();
       return;
     }
 
@@ -222,6 +228,8 @@ TLD_background.modifyNetworkRequests = async function(requestDetails) {
     let jsonResponse = JSON.parse(stringResponse);
     //console.log(requestDetails.url);    // for debugging
     //console.log(jsonResponse);    // for debugging
+    // TweetDetail can include both the focal post and a conversation.
+    TLD_background.cleanPostCards(jsonResponse?.data?.tweet_result_by_rest_id?.result, requestDetails.tabId);
     let msg_entries = jsonResponse?.inbox_initial_state?.entries ||
       jsonResponse?.conversation_timeline?.entries ||
       jsonResponse?.user_events?.entries;
@@ -229,7 +237,7 @@ TLD_background.modifyNetworkRequests = async function(requestDetails) {
       TLD_background.cleanDirectMessages(msg_entries, requestDetails);
     } else if (jsonResponse?.globalObjects?.tweets) {    // if the JSON contains the top tweets for the "Home" page...
       TLD_background.cleanRegularTweets(jsonResponse, requestDetails);
-    } else if (jsonResponse?.data?.threaded_conversation_with_injections_v2?.instructions[0]) {    // if the JSON contains replies to tweets from a GraphQL API call...
+    } else if (jsonResponse?.data?.threaded_conversation_with_injections_v2?.instructions?.length) {    // if the JSON contains replies to tweets from a GraphQL API call...
       TLD_background.cleanVariousTweets(jsonResponse, requestDetails);
     } else if (jsonResponse?.data?.user?.result?.timeline_v2?.timeline?.instructions) {    // if the JSON contains tweets for a profile page
       TLD_background.cleanVariousTweets(jsonResponse, requestDetails);
@@ -392,6 +400,15 @@ TLD_background.determineCardURL = function(entry, tweet_entries) {
  */
 TLD_background.uncloakTwitterCard = function(entry, card, tabId, tweet_entries) {
 
+  let item = entry?.content?.itemContent || entry?.item?.itemContent;
+  let result = item?.tweet_results?.result;
+  for (let post of [result, result?.tweet, result?.quoted_status_result?.result,
+    result?.legacy?.retweeted_status_result?.result]) {
+    if (post?.card === card && Array.isArray(post.url_entities)) {
+      return TLD_background.cleanPostCard(post, tabId);
+    }
+  }
+
   let binding_values = card.binding_values || card?.legacy?.binding_values;
 
   /**
@@ -491,6 +508,83 @@ TLD_background.cleanRegularTweets = function(jsonResponse, requestDetails) {
 
 
 /**
+ * A quoted or reposted card belongs to the embedded post. Keep each
+ * post's URLs separate, even if the outer post has no card of its own.
+ */
+TLD_background.cleanPostCards = function(result, tabId) {
+  let posts = [result];
+  while (posts.length) {
+    let item = posts.pop();
+    let post = item?.tweet || item;
+    if (post) {
+      TLD_background.cleanPostCard(post, tabId);
+      posts.push(post.quoted_status_result?.result, post.legacy?.retweeted_status_result?.result);
+    }
+  }
+};
+
+
+/**
+ * Restore a post's card from its own URL entities. On X the legacy
+ * entities can omit the short URL, even when the post has several links.
+ * @param {object} post - The post returned by X
+ * @param {number} tabId - The tab to notify when a card changes
+ */
+TLD_background.cleanPostCard = function(post, tabId) {
+  let card = post?.card;
+  if (!card) {
+    return;
+  }
+  // A partial list may omit the card, or disagree with another list.
+  let urls = [post.url_entities, post.legacy?.entities?.urls, post.entities?.urls,
+    post.note_tweet?.note_tweet_results?.result?.entity_set?.urls].filter(Array.isArray).flat();
+  let bindings = card.binding_values || card.legacy?.binding_values;
+  if (Array.isArray(bindings) ? bindings.some(binding => binding?.key === "choice1_count")
+    : bindings?.choice1_count) {
+    return;
+  }
+
+  let changed = false;
+  let restore = (field, key) => {
+    let shortened = field?.[key];
+    if (typeof shortened !== "string" || !/^https?:\/\/t\.co\/[a-zA-Z0-9]+$/.test(shortened)) {
+      return;
+    }
+    let matches = urls.filter(entity => entity?.url === shortened &&
+      typeof entity.expanded_url === "string" && entity.expanded_url);
+    let expanded = matches[0]?.expanded_url;
+    if (typeof expanded !== "string" || !/^https?:\/\/\S+$/i.test(expanded) ||
+        matches.some(entity => entity.expanded_url !== expanded)) {
+      return;
+    }
+    try {
+      let url = new URL(expanded);
+      if (url.hostname !== "t.co" && !url.username && !url.password) {
+        field[key] = url.href;
+        changed = true;
+      }
+    } catch (error) {
+      return;
+    }
+  };
+  restore(card, "url");
+  restore(card.legacy, "url");
+  if (Array.isArray(bindings)) {
+    for (let binding of bindings) {
+      if (binding?.key === "card_url") {
+        restore(binding.value, "string_value");
+      }
+    }
+  } else {
+    restore(bindings?.card_url, "string_value");
+  }
+  if (changed) {
+    TLD_background.messageContentScript(tabId);
+  }
+};
+
+
+/**
  * A general function that uncloaks Twitter Cards from tweets from various pages
  * @method cleanVariousTweets
  * @memberof TLD_background
@@ -498,6 +592,27 @@ TLD_background.cleanRegularTweets = function(jsonResponse, requestDetails) {
  * @param {object} requestDetails - An object passed over by the event listener
  */
 TLD_background.cleanVariousTweets = function(jsonResponse, requestDetails) {
+
+  // A conversation can put the focal post in any instruction, either
+  // as a regular entry or inside a module. Use the owning post's URLs
+  // throughout so the legacy pass cannot reuse a surrounding link.
+  let instructions = jsonResponse?.data?.threaded_conversation_with_injections_v2?.instructions;
+  if (Array.isArray(instructions)) {
+    for (let instruction of instructions) {
+      let entries = instruction?.entries || instruction?.moduleItems;
+      if (!Array.isArray(entries)) {
+        continue;
+      }
+      for (let entry of entries) {
+        let items = entry?.content?.items;
+        for (let node of Array.isArray(items) ? [entry, ...items] : [entry]) {
+          let item = node?.content?.itemContent || node?.item?.itemContent;
+          TLD_background.cleanPostCards(item?.tweet_results?.result, requestDetails.tabId);
+        }
+      }
+    }
+    return;
+  }
 
   /**
    * Collect all the tweet entries into one array
