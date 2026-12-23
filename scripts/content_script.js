@@ -4,6 +4,9 @@
 /**
  * The namespace that will contain all the methods and properties
  * @namespace TLD
+ * @property {boolean|undefined} enabled - Undefined until the first setting
+ * is applied. Keep incoming URL pairs during startup without editing links.
+ * @property {number} cleanedLinks - Number of cleaned links and cards
  */
 var TLD = TLD || {};
 //console.log(TLD);    // for debugging
@@ -49,197 +52,6 @@ TLD.handleError = function(error) {
 
 
 /**
- * A function that reveals the original values of the "href" attributes on pages built with React
- * @async
- * @method revealReactLinks
- * @memberof TLD
- * @param {HTMLDivElement} container - The element containing the tweets or
- * replies. It should be the type of element returned by getElementById() or
- * querySelector() or similar methods
- */
-TLD.revealReactLinks = async function(container) {
-  //console.log(container);    // for debugging
-  let storedSettings = await browser.storage.local.get();    // check if the add-on is enabled
-  //console.log(`The add-on state is: ${storedSettings.enabled}`);    // for debugging
-  if (storedSettings.enabled === true) {    // clean the links only if the add-on is enabled
-    let links = TLD.selectLinks(container);
-    //console.log(links);    // for debugging
-    TLD.uncloakLinks(links);
-  }
-};
-
-
-/**
- * A function that cleans the links from the user description and the
- * "Website" link, on pages built with React, if there are any
- * @async
- * @method cleanReactWebsiteLink
- * @memberof TLD
- */
-TLD.cleanReactWebsiteLink = async function() {
-  let storedSettings = await browser.storage.local.get();    // check if the add-on is enabled
-  //console.log(`The add-on state is: ${storedSettings.enabled}`);    // for debugging
-  if (storedSettings.enabled !== true) {
-    return;
-  }    // don't clean the links if the add-on is not enabled
-  let userDescription = document.querySelector("div[data-testid=\"UserDescription\"]");
-  //console.log(userDescription);    // for debugging
-  let userDescriptionLinks = TLD.selectLinks(userDescription);
-  //console.log(userDescriptionLinks);    // for debugging
-  TLD.uncloakLinks(userDescriptionLinks);
-  let userProfileHeader = document.querySelector("div[data-testid=\"UserProfileHeader_Items\"]");
-  //console.log(userProfileHeader);    // for debugging
-  let userProfileHeaderLinks = TLD.selectLinks(userProfileHeader);
-  //console.log(userProfileHeaderLinks);    // for debugging
-  TLD.uncloakLinks(userProfileHeaderLinks);
-};
-
-
-/**
- * A function that listens for added tweets or replies on pages built with React
- * then cleans the links inside them
- * @method listenForReactTweetsAndReplies
- * @memberof TLD
- * @param {HTMLDivElement} container - The element containing the tweets or
- * replies. It should be the type of element returned by getElementById() or
- * querySelector() or similar methods
- */
-TLD.listenForReactTweetsAndReplies = function(container) {
-  //console.log(container);    // for debugging
-
-  TLD.revealReactLinks(container);
-
-  /**
-   * Call TLD.revealReactLinks() every time new tweets or replies are added
-   */
-  TLD.tweetsAndRepliesContainerObserver = new MutationObserver(() => {
-    //console.log("TLD.tweetsAndRepliesContainerObserver");    // for debugging
-    TLD.revealReactLinks(container);
-  });
-  const tweetsAndRepliesContainerObserverConfig = {childList: true, subtree: false};
-  TLD.tweetsAndRepliesContainerObserver.observe(container, tweetsAndRepliesContainerObserverConfig);
-  TLD.tweetsAndRepliesContainerMOActive = true;
-  //console.log(TLD.tweetsAndRepliesContainerObserver);
-};
-
-
-/**
- * A function that listens for added messages on pages built with React then
- * cleans the links inside them
- * @method listenForReactMessages
- * @memberof TLD
- * @param {HTMLDivElement} container - The element containing the messages. It
- * should be the type of element returned by getElementById() or
- * querySelector() or similar methods
- */
-TLD.listenForReactMessages = function(container) {
-  //console.log(container);    // for debugging
-
-  TLD.revealReactLinks(container);
-
-  /**
-   * Call TLD.revealReactLinks() every time new messages are added
-   */
-  TLD.messagesContainerObserver = new MutationObserver(() => {
-    //console.log("TLD.messagesContainerObserver");    // for debugging
-    TLD.revealReactLinks(container);
-  });
-  const messagesContainerObserverConfig = {childList: true, subtree: true};
-  TLD.messagesContainerObserver.observe(container, messagesContainerObserverConfig);
-  TLD.messagesContainerDMBoxMOActive = true;
-  //console.log(TLD.messagesContainerObserver);
-};
-
-
-/**
- * A function that detects what type of page was opened
- * @method detectPage
- * @memberof TLD
- * @returns {string} - Returns the type of page detected, or "unknown"
- * if TLD should not try to clean the page
- */
-TLD.detectPage = function() {
-  //console.log(window.location);    // for debugging
-  let locationPathname = window.location.pathname;
-  //console.log(locationPathname);    // for debugging
-
-  if (/^\/[^/]+\/status\/.*/.test(locationPathname)) {
-    if (/\/photo\/[0-9]+$/.test(locationPathname)) {
-      //console.log("A photo was opened");    // for debugging
-      return "photo";
-    }
-    //console.log("A tweet page was opened.");    // for debugging
-    return "tweet";
-  } else if (/^\/home\/*$/.test(locationPathname)) {
-    //console.log("The home page was opened.");    // for debugging
-    return "home";
-  } else if (/^\/explore(\/.*)?$/.test(locationPathname)) {
-    //console.log("The \"Explore\" page was opened.");    // for debugging
-    return "explore";
-  } else if (/^\/messages\/*$/.test(locationPathname)) {
-    //console.log("The \"Messages\" page was opened.");    // for debugging
-    return "messages";
-  } else if (/^\/messages\/.+$/.test(locationPathname)) {
-    //console.log("A conversation from the \"Messages\" page was opened.");    // for debugging
-    return "conversation";
-  } else if (/^\/search\/*$/.test(locationPathname)) {
-    //console.log("A \"Search\" page was opened.");    // for debugging
-    return "search";
-  } else if (/^\/notifications(\/mentions)?$/.test(locationPathname)) {
-    //console.log("A \"Notifications\" page was opened.");    // for debugging
-    return "notifications";
-  } else if (/\/i\/timeline\/*$/.test(locationPathname)) {
-    //console.log("A tweet from the \"Notifications\" page was opened.");    // for debugging
-    return "timeline";
-  } else if (/\/i\/lists\/[0-9]+\/*$/.test(locationPathname)) {
-    //console.log("A list from the \"Lists\" page was opened.");    // for debugging
-    return "list";
-  } else if (/\/i\/bookmarks\/*$/.test(locationPathname)) {
-    //console.log("The \"Bookmarks\" page was opened.");    // for debugging
-    return "bookmarks";
-  } else if (/\/i\/events\/[0-9]+\/*$/.test(locationPathname)) {
-    //console.log("An \"event\" page was opened.");    // for debugging
-    return "event";
-  } else if (/\/i\/topics\/[0-9]+\/*$/.test(locationPathname)) {
-    //console.log("A \"Topics\" page was opened.");    // for debugging
-    return "topics";
-  } else if (/^\/.*\/communities(\/explore)?$/.test(locationPathname)) {
-    //console.log("A \"Communities\" page was opened.");    // for debugging
-    return "communities";
-  } else if (/\/[^/]+\/*$/.test(locationPathname)) {
-    let mainElement = document.body.querySelector("#react-root main");
-    if (mainElement.querySelector("div[data-testid=\"UserDescription\"]")
-    || mainElement.querySelector("div[data-testid=\"UserProfileHeader_Items\"]")) {
-      //console.log("User description or profile header detected.");    // for debugging
-      //console.log("A profile page was opened.");    // for debugging
-      return "profile";
-    }
-  } else {
-    //console.log("A unknown page was opened.");    // for debugging
-    return "unknown";
-  }
-};
-
-
-/**
- * A function that finds the Timeline on React pages
- * @method findReactTimeline
- * @memberof TLD
- * @returns {HTMLDivElement} - Returns the Timeline, or "null" if was not found
- */
-TLD.findReactTimeline = function() {
-  if (document.body.querySelector("#react-root main div[data-testid=\"primaryColumn\"] section > div[aria-label]")) {
-    let timeline = document.body.querySelector("#react-root main div[data-testid=\"primaryColumn\"] section > div[aria-label]");
-    //console.log(timeline);    // for debugging
-    return timeline;
-  } else {
-    //console.log("The Timeline was not found");    // for debugging
-    return null;
-  }
-};
-
-
-/**
  * A function that sends a message to the background script to increase the
  * badge number shown on top of the icon
  * @method increaseBadgeNumber
@@ -252,265 +64,442 @@ TLD.increaseBadgeNumber = function() {
 
 
 /**
- * A function that modifies the message box
- * @method modifyDMBox
+ * Validate a complete HTTP(S) destination without guessing missing parts.
+ * @method getExpandedURL
  * @memberof TLD
+ * @param {string} candidate - The link title or expanded URL entity
+ * @param {boolean} fromEntity - Whether the source supplies a complete URL
+ * @returns {string|null} - The destination, if available
  */
-TLD.modifyDMBox = function() {
-  let DMBox = document.querySelector("div[data-testid=\"DMDrawer\"]");
-  //console.log(DMBox);    // for debugging
-  let asideElement = DMBox.querySelector("aside");
-  if (asideElement === null) return;
-  //console.log(asideElement);    // for debugging
-  let asideParent = asideElement.parentElement;
-  //console.log(asideParent);    // for debugging
-  let messageContainerContainer = asideParent.firstElementChild;
-  //console.log(messageContainerContainer);    // for debugging
-  let messageContainer = messageContainerContainer.querySelector(
-    "div[style*='position'][style*='min-height']");
-  //console.log(messageContainer);    // for debugging
-  if (messageContainer !== null) TLD.revealReactLinks(messageContainer);
-};
-
-
-/**
- * A function that modifies the React pages
- * @method modifyReactPages
- * @memberof TLD
- */
-TLD.modifyReactPages = function() {
-  let mainElement = document.body.querySelector("#react-root main");
-  //console.log(mainElement);    // for debugging
-  TLD.mainObserver = new MutationObserver(() => {
-    //console.log("TLD.mainObserver");    // for debugging
-    let tweetsContainer, tweetsAndRepliesContainers, DMBox;    // declare some variables
-
-    if (TLD.lastCleanedPage === window.location.href) {
-
-      /**
-       * On the "Communities" page, clicking on one of the topics loads more
-       * tweets but the URL doesn't change so it's necessary to reset
-       * TLD.lastCleanedPage for the new tweets to be cleaned
-       */
-      if (TLD.detectPage() === "communities") {
-        tweetsContainer = TLD.findReactTimeline()?.querySelector("div[style*='min-height']");
-        if (!tweetsContainer) {
-          TLD.lastCleanedPage = null;    // reset the property with the URL of the page which was last cleaned
-        }
-      }
-
-      return;
-    }    // return if this page was already cleaned or a new topic from the "Communities" page was clicked
-
-    /**
-     * Clean the tweets or replies on the page which was opened initially
-     */
-    switch (TLD.detectPage()) {    // check what type of page was opened
-    case "profile":    // if a profile page was opened...
-      TLD.cleanReactWebsiteLink();
-      // fall-through (no break statement)
-    case "tweet":    // if a page with a tweet was opened...
-    case "home":    // if the home page was opened...
-    case "explore":    // if the "Explore" page was opened...
-    case "search":    // if a "Search" page was opened...
-    case "notifications":    // if a "Notifications" page was opened...
-    case "timeline":    // if a tweet from the "Notifications" page was opened...
-    case "list":    // if a list from the "Lists" page was opened...
-    case "bookmarks":    // if the "Bookmarks" page was opened...
-    case "event":    // if an "event" page was opened...
-    case "topics":    // if a "Topics" page was opened...
-    case "communities":    // if a "Communities" page was opened...
-      tweetsContainer = TLD.findReactTimeline()?.querySelector("div[style*='min-height']");
-      if (tweetsContainer?.childElementCount > 1) {
-        //console.log("The container with tweets or replies was found.");    // for debugging
-        TLD.listenForReactTweetsAndReplies(tweetsContainer);    // listen for added tweets or replies and clean them
-        TLD.lastCleanedPage = window.location.href;    // store the URL of this page which was just cleaned
-      } else {    // if the Timeline can't be found or was deleted...
-        //console.log("The Timeline was not found.");    // for debugging
-        if (TLD.tweetsAndRepliesContainerMOActive === true) {
-          TLD.tweetsAndRepliesContainerObserver.disconnect();
-          TLD.tweetsAndRepliesContainerMOActive = false;
-          delete TLD.tweetsAndRepliesContainerObserver;
-        } else if (TLD.messagesContainerMOActive === true) {
-          TLD.messagesContainerObserver.disconnect();
-          TLD.messagesContainerMOActive = false;
-          delete TLD.messagesContainerObserver;
-        }
-        TLD.lastCleanedPage = null;    // reset the property with the URL of the page which was last cleaned
-      }
-      //console.log(`TLD.lastCleanedPage: ${TLD.lastCleanedPage}`);    // for debugging
-      break;
-    case "messages":    // if the "Messages" page was opened...
-      TLD.lastCleanedPage = null;    // reset the property with the URL of the page which was last cleaned
-      //console.log(`TLD.lastCleanedPage: ${TLD.lastCleanedPage}`);    // for debugging
-      break;
-    case "conversation":    // if a message thread was opened...
-      var sections = document.querySelectorAll("#react-root main section");
-      TLD.listenForReactMessages(sections[sections.length - 1]);    // find the element with messages and clean them
-      TLD.lastCleanedPage = window.location.href;    // store the URL of this page which was just cleaned
-      //console.log(`TLD.lastCleanedPage: ${TLD.lastCleanedPage}`);    // for debugging
-      break;
-    case "photo":    // if a photo was opened...
-      tweetsAndRepliesContainers = document.querySelectorAll("div.css-1dbjc4n [aria-label=\"Timeline: Conversation\"] > div[style*='min-height']");
-      if (tweetsAndRepliesContainers.length > 0) {
-        //console.log("The Timeline and/or the conversation container were found");    // for debugging
-        tweetsAndRepliesContainers.forEach(container => {    // clean both the containers
-          TLD.listenForReactTweetsAndReplies(container);    // listen for added tweets or replies and clean them
-          TLD.lastCleanedPage = window.location.href;    // store the URL of this page which was just cleaned
-        });
-      }
-      break;
-    case "unknown":    // if a unknown page was opened...
-      TLD.lastCleanedPage = null;    // reset the property with the URL of the page which was last cleaned
-      //console.log(`TLD.lastCleanedPage: ${TLD.lastCleanedPage}`);    // for debugging
-    }
-
-    /**
-     * Monitor the DM box on all the pages
-     */
-    //console.log(TLD.DMBoxMOActive);    // for debugging
-    DMBox = document.querySelector("div[data-testid=\"DMDrawer\"]");
-    if (DMBox !== null && TLD.DMBoxMOActive === false) {
-      //console.log(DMBox);    // for debugging
-      TLD.modifyDMBox();
-      TLD.DMBoxObserver = new MutationObserver(TLD.modifyDMBox);
-      const DMBoxObserverConfig = {childList: true, subtree: true};
-      TLD.DMBoxObserver.observe(DMBox, DMBoxObserverConfig);
-      TLD.DMBoxMOActive = true;
-    } else if (DMBox === null && TLD.DMBoxMOActive === true) {
-      TLD.DMBoxObserver.disconnect();
-      TLD.DMBoxMOActive = false;
-      delete TLD.DMBoxObserver;
-    }
-  });
-  const mainObserverConfig = {childList: true, subtree: true};
-  TLD.mainObserver.observe(mainElement, mainObserverConfig);
-
-  /**
-   * Monitor all the pages for opened photos
-   */
-  let layersElement = document.querySelector("#react-root div#layers");
-  if (layersElement) {
-    TLD.layersObserver = new MutationObserver(() => {
-      if (TLD.lastCleanedPage === window.location.href) {
-        return;
-      }    // return if this page was already cleaned
-
-      let tweetsAndRepliesContainer = layersElement.querySelector("div.css-1dbjc4n [aria-label=\"Timeline: Conversation\"] > div[style*='min-height']");
-      if (!tweetsAndRepliesContainer) {
-        return;
-      }
-      //console.log("The conversation container was found");    // for debugging
-      TLD.listenForReactTweetsAndReplies(tweetsAndRepliesContainer);    // listen for added tweets or replies and clean them
-      TLD.lastCleanedPage = window.location.href;    // store the URL of this page which was just cleaned
-    });
+TLD.getExpandedURL = function(candidate, fromEntity = false) {
+  candidate = candidate.trim();
+  if (!/^https?:\/\//i.test(candidate) || /\s/.test(candidate) ||
+      (!fromEntity && /…$|\.\.\.$/.test(candidate))) {
+    return null;
   }
-  const layersObserverConfig = {childList: true, subtree: true};
-  TLD.layersObserver.observe(layersElement, layersObserverConfig);
+  try {
+    let url = new URL(candidate);
+    if (url.hostname !== "t.co" && !url.username && !url.password) {
+      return url.href;
+    }
+  } catch (error) {
+    return null;
+  }
+  return null;
+};
+
+
+TLD.cleanedLinks = 0;
+TLD.links = new WeakMap();    // remember reused anchors without keeping them alive
+TLD.activeLinks = new Map();    // connected anchors grouped by short URL
+TLD.destinations = new Map();    // recent URL entities and title disputes for this document
+TLD.maxDestinations = 1000;
+
+
+/**
+ * Limit document history after reconciling a whole batch.
+ * @method trimDestinations
+ * @memberof TLD
+ */
+TLD.trimDestinations = function() {
+  while (TLD.destinations.size > TLD.maxDestinations) {
+    TLD.destinations.delete(TLD.destinations.keys().next().value);
+  }
 };
 
 
 /**
- * A function that selects the text links
- * @method selectLinks
+ * Undo only a rewrite the page has left in place.
+ * @method releaseLink
  * @memberof TLD
- * @param {HTMLDivElement} container - The element containing the text links. It
- * should be the type of element returned by getElementById() or
- * querySelector() or similar methods
- * @returns {NodeList} - Returns the list of text links found in the container
+ * @param {HTMLAnchorElement} link - The anchor to restore
+ * @param {object} state - Its record in TLD.links
  */
-TLD.selectLinks = function(container) {
-  let links = container.querySelectorAll("a.css-1qaijid.r-bcqeeo.r-qvutc0.r-poiln3.r-1loqt21");    // the old way of detecting the text links
-  if (links.length === 0) {
-    links = container.querySelectorAll("a.css-1jxf684.r-bcqeeo.r-qvutc0.r-poiln3.r-1loqt21");
-  }    // the new way of detecting the text links
-  return links;
+TLD.releaseLink = function(link, state) {
+  if (state.expanded && link.getAttribute("href") === state.expanded) {
+    link.href = state.shortened;
+  }
+  link.removeAttribute("data-shortened-url");
+  state.expanded = null;
 };
 
 
 /**
- * A function that uncloaks the text links
- * @method uncloakLinks
+ * Track the short URL separately from the href written by the add-on.
+ * Only the first address observed on a new anchor can use its title.
+ * On reuse, even a distinct title may belong to the previous or next post.
+ * @method trackLink
  * @memberof TLD
- * @param {NodeList} links - The list of text links. It should be a NodeList
- * as the one returned by TLD.selectLinks()
+ * @param {Element} link - A possible link from the DOM
+ * @param {Set<string>} changed - Short URLs to reconcile after tracking
  */
-TLD.uncloakLinks = function(links) {
-  if (links.length === 0) {
+TLD.trackLink = function(link, changed) {
+  if (!(link instanceof HTMLAnchorElement)) {
     return;
   }
-  for (let link of links) {
-    //for (let [index, link] of links.entries()) {    // for debugging
-    //console.log(link);    // for debugging
-    if (link.hostname !== "t.co" ||
-      (link.hostname === "t.co" && link.pathname === "/")) {
-      continue;
-    }    // if the link is not in the form "t.co/abc", skip it
-    /*console.log(`
-${index + 1}.href:             ${link.href}
-${index + 1}.title:            ${link.title}
-${index + 1}.innerText:        ${link.innerText}`);*/    // for debugging
-    link.setAttribute("data-shortened-url", link.href);
-    if (link.hasAttribute("title")) {    // use the "title" attribute if the link has one
-      link.href = link.title;
-    } else {
-      let linkHref = link.innerText;    // link.text and link.textContent works, too
-      if (link.lastElementChild.innerText === "…") {
-        //let linkHref = linkHref.substring(0, linkHref.length - 1);
-        linkHref = linkHref.slice(0, -1);
-      }    // if there is a trailing ellipsis character, remove it
-      if (!/^[a-zA-Z0-9.+-]+:\/\//.test(linkHref)) {
-        linkHref = `http://${linkHref}`;
-      }    // add a protocol if there isn't one in the link text
-      link.href = linkHref;
+  let state = TLD.links.get(link);
+  let rawHref = link.getAttribute("href");
+  if (!state && rawHref === null) {
+    return;
+  }
+  let first = !state;
+  if (first) {
+    state = {};
+    TLD.links.set(link, state);
+  }
+  if (state.expanded && rawHref !== state.expanded) {
+    TLD.releaseLink(link, state);
+  }
+
+  let shortened = null;
+  if (link.getRootNode() === document) {
+    if (state.expanded) {
+      shortened = state.shortened;
+    } else if ((link.protocol === "https:" || link.protocol === "http:") &&
+        link.hostname === "t.co" && link.pathname !== "/") {
+      shortened = link.href;
     }
-    //console.log(link);    // for debugging
-    TLD.increaseBadgeNumber();    // increase the number shown on top of the icon
+  }
+  if (state.shortened && state.shortened !== shortened) {
+    let group = TLD.activeLinks.get(state.shortened);
+    if (group?.delete(link) && !group.size) {
+      TLD.activeLinks.delete(state.shortened);
+    }
+    if (state.expanded) {
+      TLD.releaseLink(link, state);
+    }
+    state.title = null;
+    state.textLink = false;
+  }
+  state.shortened = shortened;
+  if (!shortened) {
+    return;
+  }
+
+  let title = TLD.getExpandedURL(link.title);
+  if (first) {
+    state.title = title;
+  } else if (title !== state.title) {
+    state.title = null;
+  }
+  // A card can reuse a text link's node and short URL. Check its current
+  // label independently of the badge. Empty text wrappers can be
+  // temporary, but media can replace the label entirely.
+  let label = link.textContent.trim();
+  if (title || label || link.querySelector("img, svg, video")) {
+    state.textLink = Boolean(title) || /^(?:https?:\/\/|[^\s./]+\.\S+$)/i.test(label);
+  }
+  if (!TLD.activeLinks.has(shortened)) {
+    TLD.activeLinks.set(shortened, new Set());
+  }
+  TLD.activeLinks.get(shortened).add(link);
+  changed.add(shortened);
+};
+
+
+/**
+ * Reconcile evidence for the whole group before filtering labels or
+ * writing any links. A past confirmation can disprove a new mapping
+ * after eviction or a settings change, but cannot authorize a rewrite.
+ * @method uncloakLinks
+ * @memberof TLD
+ * @param {string} shortened - The exact t.co URL shared by these links
+ */
+TLD.uncloakLinks = function(shortened) {
+  let links = TLD.activeLinks.get(shortened);
+  if (!links) {
+    return;
+  }
+  let mapping = TLD.destinations.get(shortened);
+  let known = mapping;
+  let title;
+  let conflictingTitles = mapping === null;
+  for (let link of links) {
+    let state = TLD.links.get(link);
+    let current = TLD.getExpandedURL(link.title);
+    if (state.disputed === shortened || (current && title && current !== title)) {
+      conflictingTitles = true;
+    }
+    title = current || title;
+    let previous = state.confirmed;
+    if (previous?.shortened === shortened) {
+      if (known && known.expanded !== previous.expanded) {
+        known.expanded = null;
+        previous.expanded = null;
+      }
+      known = known || previous;
+    }
+  }
+
+  // A fresh group can replace every disputed anchor. A null entry
+  // blocks titles until a response supplies the first exact mapping.
+  if (!mapping && conflictingTitles) {
+    TLD.destinations.set(shortened, null);
+  }
+  for (let link of links) {
+    let state = TLD.links.get(link);
+    // Keep the dispute on surviving nodes even after cache eviction.
+    if (mapping && state.disputed === shortened) {
+      state.disputed = null;
+    } else if (!mapping && conflictingTitles) {
+      state.disputed = shortened;
+    }
+    if (known) {
+      state.confirmed = known;
+    }
+    if (state.disputed === shortened || (known && state.title !== known.expanded)) {
+      state.title = null;
+    }
+    // An expired response may veto a conflicting title, but only a
+    // matching first title or an intact rewrite can survive eviction.
+    let expanded = mapping ? mapping.expanded : state.title;
+    if (!mapping && state.expanded && state.expanded === known?.expanded) {
+      expanded = state.expanded;
+    }
+    if (!expanded || !state.textLink) {
+      if (state.expanded) {
+        TLD.releaseLink(link, state);
+      }
+      continue;
+    }
+    if (expanded !== state.expanded) {
+      state.expanded = expanded;
+      link.setAttribute("data-shortened-url", shortened);
+      link.href = expanded;
+      if (state.counted !== shortened) {
+        state.counted = shortened;
+        TLD.increaseBadgeNumber();
+      }
+    }
   }
 };
 
 
+/**
+ * Include the root itself when X inserts or removes a single link.
+ * @method collectLinks
+ * @memberof TLD
+ * @param {Element} root - The subtree to scan
+ * @param {Set<HTMLAnchorElement>} links - Anchors found in this batch
+ */
+TLD.collectLinks = function(root, links) {
+  if (root instanceof HTMLAnchorElement) {
+    links.add(root);
+  }
+  for (let link of root.querySelectorAll("a")) {
+    links.add(link);
+  }
+};
+
 
 /**
- * Properties of the namespace TLD
- * @property {number} cleanedLinks - The number of links cleaned
- * @property {string} lastCleanedPage - The URL of the last cleaned page
- * @property {boolean} tweetsAndRepliesContainerMOActive - tweets_And_Replies_Container_MutationObserver_Active - shows
- * whether there is a MutationObserver attached to the tweets and replies container
- * @property {boolean} messagesContainerMOActive - messages_Container_MutationObserver_Active - shows
- * whether there is a MutationObserver attached to the message container
- * @property {boolean} DMBoxMOActive - DM_Box_MutationObserver_Active - shows
- * whether there is a MutationObserver attached to the message box
+ * @method updateLinks
  * @memberof TLD
+ * @param {Iterable<Element>} links - Candidates from one scan or mutation batch
  */
-TLD.cleanedLinks = 0;
-TLD.lastCleanedPage;
-TLD.tweetsAndRepliesContainerMOActive = false;
-TLD.messagesContainerMOActive = false;
-TLD.DMBoxMOActive = false;
-//console.log(TLD);    // for debugging
+TLD.updateLinks = function(links) {
+  let changed = new Set();
+  for (let link of links) {
+    TLD.trackLink(link, changed);
+  }
+  for (let shortened of changed) {
+    TLD.uncloakLinks(shortened);
+  }
+  TLD.trimDestinations();
+};
 
-browser.runtime.onMessage.addListener(() => {
-  //console.log("A message was received from the background script.");    // for debugging
-  TLD.increaseBadgeNumber();    // increase the number shown on top of the icon
-});    // listen for messages from the background script and increase the badge number
 
-if ( document.body.querySelector("#react-root div#layers") &&
-  document.body.querySelector("#react-root main")) {
-  //console.log("The main element was found.");    // for debugging
-  TLD.modifyReactPages();
-} else {
-  TLD.bodyObserver = new MutationObserver(() => {
-    //console.log("TLD.bodyObserver");    // for debugging
-    if (!document.body.querySelector("#react-root div#layers") ||
-      !document.body.querySelector("#react-root main")) {
-      return;
-    }    // return if the <main> element was not created yet
-    //console.log("The main element was found.");    // for debugging
-    TLD.bodyObserver.disconnect();
-    delete TLD.bodyObserver;
-    TLD.modifyReactPages();
+TLD.linkObserverOptions = {
+  childList: true,
+  subtree: true,
+  attributes: true,
+  attributeOldValue: true,
+  attributeFilter: ["href", "title"]
+};
+
+
+/**
+ * While waiting for the setting or paused, only remember replacements.
+ * Otherwise the initial scan could mistake a recycled anchor for a new one.
+ * @method noteReplacements
+ * @memberof TLD
+ * @param {MutationRecord[]} mutations - Changes since the last observer callback
+ */
+TLD.noteReplacements = function(mutations) {
+  // The first title may be set while constructing a new anchor. Adding
+  // it to an existing href, even from an absent attribute, is ambiguous.
+  let initialHrefs = new Set();
+  let removed = new Set();
+  for (let {target, attributeName, oldValue, removedNodes} of mutations) {
+    if (!TLD.enabled) {
+      for (let node of removedNodes) {
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          TLD.collectLinks(node, removed);
+        }
+      }
+    }
+    if (attributeName === "href" && oldValue === null) {
+      initialHrefs.add(target);
+    }
+  }
+  // Same-batch moves still have attribute records. Only links that
+  // remain detached can change addresses outside observation.
+  for (let link of removed) {
+    if (link.getRootNode() === document) {
+      continue;
+    }
+    let state = TLD.links.get(link) || {};
+    state.title = null;
+    TLD.links.set(link, state);
+  }
+  for (let {target, attributeName, oldValue} of mutations) {
+    if (!attributeName || !(target instanceof HTMLAnchorElement)) {
+      continue;
+    }
+    if (attributeName === "title") {
+      if ((!oldValue && (initialHrefs.has(target) || !target.hasAttribute("href"))) ||
+          TLD.getExpandedURL(oldValue || "") === TLD.getExpandedURL(target.title)) {
+        continue;
+      }
+    } else if (oldValue === null) {
+      continue;
+    }
+    let state = TLD.links.get(target);
+    if (attributeName === "href" && state?.expanded === oldValue) {
+      // Even writing the same direct URL transfers ownership to X.
+      state.expanded = null;
+      target.removeAttribute("data-shortened-url");
+    }
+    if (oldValue !== target.getAttribute(attributeName)) {
+      if (!state) {
+        TLD.links.set(target, {});
+      } else if (attributeName === "title" || !TLD.enabled) {
+        state.title = null;
+      }
+    }
+  }
+};
+
+
+TLD.observer = new MutationObserver(mutations => {
+  TLD.noteReplacements(mutations);
+  if (!TLD.enabled) {
+    return;
+  }
+  let links = new Set();
+  for (let mutation of mutations) {
+    let {target, type, addedNodes, removedNodes} = mutation;
+    if (type === "attributes") {
+      links.add(target);
+      continue;
+    }
+
+    let parent = type === "characterData" ? target.parentElement : target;
+    let link = parent?.nodeType === Node.ELEMENT_NODE && parent.closest("a[href]");
+    if (link) {
+      links.add(link);
+    }
+    for (let node of [...removedNodes, ...addedNodes]) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        TLD.collectLinks(node, links);
+      }
+    }
+  }
+  TLD.updateLinks(links);
+});
+TLD.observer.observe(document, TLD.linkObserverOptions);
+
+
+/**
+ * Read the setting outside the observer so updates can be handled synchronously.
+ * @method setEnabled
+ * @memberof TLD
+ * @param {boolean} enabled - Whether to watch for shortened links
+ */
+TLD.setEnabled = function(enabled) {
+  enabled = enabled === true;
+  if (TLD.enabled === enabled) {
+    return;
+  }
+  TLD.noteReplacements(TLD.observer.takeRecords());
+  TLD.observer.disconnect();
+  TLD.enabled = enabled;
+  if (!enabled) {
+    for (let links of TLD.activeLinks.values()) {
+      for (let link of links) {
+        let state = TLD.links.get(link);
+        if (state.expanded) {
+          TLD.releaseLink(link, state);
+        }
+      }
+    }
+    TLD.activeLinks.clear();
+    TLD.destinations.clear();
+    TLD.observer.observe(document, TLD.linkObserverOptions);
+    return;
+  }
+  TLD.updateLinks(document.querySelectorAll("a[href]"));
+  TLD.observer.observe(document, {
+    ...TLD.linkObserverOptions,
+    characterData: true
   });
-  const bodyObserverConfig = {childList: true, subtree: true};
-  TLD.bodyObserver.observe(document.body, bodyObserverConfig);
-}
+};
+
+
+browser.runtime.onMessage.addListener(message => {
+  if (!message.linkMappings) {
+    TLD.increaseBadgeNumber();    // a Twitter Card was cleaned by the background script
+    return;
+  }
+  if (TLD.enabled === false) {
+    return;
+  }
+
+  // Keep only recent mappings for this document, including those received
+  // before the initial storage read completes.
+  let changed = new Set();
+  for (let [shortened, candidate] of message.linkMappings) {
+    let expanded = TLD.getExpandedURL(candidate, true);
+    if (!expanded) {
+      continue;
+    }
+    let mapping = TLD.destinations.get(shortened);
+    if (!mapping) {
+      mapping = {shortened, expanded};
+      changed.add(shortened);
+    } else if (mapping.expanded && mapping.expanded !== expanded) {
+      mapping.expanded = null;
+      changed.add(shortened);
+    }
+    // Refresh even unchanged entries that the page is about to render.
+    TLD.destinations.delete(shortened);
+    TLD.destinations.set(shortened, mapping);
+  }
+  if (TLD.enabled) {
+    for (let shortened of changed) {
+      TLD.uncloakLinks(shortened);
+    }
+  }
+  // Check the whole response for conflicts before evicting older entries.
+  TLD.trimDestinations();
+});
+
+browser.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName === "local" && changes.enabled) {
+    TLD.setEnabled(changes.enabled.newValue);
+  }
+});
+
+browser.storage.local.get("enabled")
+  .catch(() => browser.storage.local.get("enabled"))    // retry a transient startup failure once
+  .then(storedSettings => {
+    if (TLD.enabled === undefined) {    // a change may have arrived during the read
+      TLD.setEnabled(storedSettings.enabled);
+    }
+  })
+  .catch(error => {
+    if (TLD.enabled === undefined) {
+      TLD.setEnabled(false);
+    }
+    TLD.handleError(error);
+  });
